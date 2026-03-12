@@ -1,3 +1,6 @@
+from langfuse import get_client
+
+langfuse = get_client()
 from fastapi import FastAPI, BackgroundTasks
 from shared.schema import (
     TaskCreateRequest,
@@ -34,13 +37,22 @@ import asyncio
 import asyncio
 
 
-async def process_task(task_id: str, text: str):
+async def process_task(task_id: str, text: str, trace_id=None):
     try:
-        result = await run_agent(text)
+        trace = None
+        if trace_id:
+            trace = langfuse.trace(id=trace_id)
+
+        if trace:
+            with trace.span(name="AnalyzerAgent"):
+                result = await run_agent(text)
+        else:
+            result = await run_agent(text)
+
         update_task(task_id, status="completed", result=result)
+
     except Exception as e:
         update_task(task_id, status="failed", result=str(e))
-
 
 @app.post("/create-task", response_model=TaskCreateResponse)
 def create_analysis_task(request: TaskCreateRequest, background_tasks: BackgroundTasks):
@@ -49,7 +61,12 @@ def create_analysis_task(request: TaskCreateRequest, background_tasks: Backgroun
 
     create_task(task_id, request.input_text)
 
-    background_tasks.add_task(process_task, task_id, request.input_text)
+    background_tasks.add_task(
+        process_task,
+        task_id,
+        request.input_text,
+        request.trace_id
+)
 
     return TaskCreateResponse(task_id=task_id, status="pending")
 

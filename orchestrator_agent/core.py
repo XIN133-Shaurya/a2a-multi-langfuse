@@ -1,5 +1,4 @@
 from dotenv import load_dotenv
-
 load_dotenv()
 
 import os
@@ -7,12 +6,17 @@ import json
 import re
 import asyncio
 import httpx
-
+from typing import List
+from pydantic import BaseModel
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage
-from langfuse import observe
-from langfuse.langchain import CallbackHandler
 
+from langfuse import get_client
+from langfuse.langchain import CallbackHandler
+class ExecutionPlan(BaseModel):
+    agents: List[str]
+
+langfuse = get_client()
 langfuse_handler = CallbackHandler()
 
 api_key = os.getenv("OPENAI_API_KEY")
@@ -25,90 +29,131 @@ AGENTS = [
     {
         "name": "SummarizerAgent",
         "url": SUMMARIZER_URL,
-        "capabilities": ["summarization"],
+        "capabilities": ["summarization"]
     },
-    {"name": "TranslatorAgent", "url": TRANSLATOR_URL, "capabilities": ["translation"]},
-    {"name": "AnalyzerAgent", "url": ANALYZER_URL, "capabilities": ["analysis"]},
+    {
+        "name": "TranslatorAgent",
+        "url": TRANSLATOR_URL,
+        "capabilities": ["translation"]
+    },
+    {
+        "name": "AnalyzerAgent",
+        "url": ANALYZER_URL,
+        "capabilities": ["analysis"]
+    },
 ]
+llm = ChatOpenAI(
+    model="gpt-4o-mini",
+    temperature=0,
+    api_key=api_key,
+    callbacks=[langfuse_handler],
+)
 
-llm = ChatOpenAI(model="gpt-4o-mini", temperature=0, api_key=api_key, callbacks=[langfuse_handler])
+# ----------------------
+# Planner
+# ----------------------
 
-@observe(name="Orchestrator_calling")
 def plan_execution(query: str):
+
     agent_descriptions = "\n".join(
-        f"{agent['name']} → {agent['capabilities']}" for agent in AGENTS
+        f"{agent['name']} → {agent['capabilities']}"
+        for agent in AGENTS
     )
 
+    planner_llm = llm.with_structured_output(ExecutionPlan)
+
     prompt = f"""
-You are a host orchestration agent.
+You are a host orchestration planner.
 
 Available agents:
 {agent_descriptions}
 
-Return ONLY a valid JSON list of agent names in execution order.
-No explanation.
-No markdown.
-No code blocks.
+Choose the agents needed to complete the task.
 
 User Query:
 {query}
 """
 
-    response = llm.invoke([HumanMessage(content=prompt)])
-    raw_output = response.content.strip()
-    raw_output = re.sub(r"```.*?```", "", raw_output, flags=re.DOTALL)
+    response = planner_llm.invoke(prompt)
 
-    try:
-        return json.loads(raw_output)
-    except json.JSONDecodeError:
-        return []
+    return response.agents
 
-@observe(name="agent_call")
-async def call_agent(base_url, text):
+# ----------------------
+# Agent Caller
+# ----------------------
+
+async def call_agent(base_url, text,trace_id=None):
+
     async with httpx.AsyncClient() as client:
 
         create_resp = await client.post(
-            f"{base_url}/create-task", json={"input_text": str(text)}
+            f"{base_url}/create-task",
+            json={
+                "input_text": str(text),
+                "trace_id": trace_id
+            }
         )
-        print(create_resp.json())
 
         create_data = create_resp.json()
+
         task_id = create_data.get("task_id") or create_data.get("id")
 
-        if not task_id:
-            return create_data
-
         while True:
-            status_resp = await client.get(f"{base_url}/tasks/{task_id}")
-            # print("STATUS CODE:", status_resp.status_code)
-            # print("RAW RESPONSE:", status_resp.text)
+
+            status_resp = await client.get(
+                f"{base_url}/tasks/{task_id}"
+            )
 
             status_data = status_resp.json()
 
             if status_data["status"] == "completed":
-                return str(status_data.get("result", ""))
+                return status_data.get("result", "")
 
             await asyncio.sleep(0.5)
 
-@observe(name="Orchestrator")
+
+# ----------------------
+# Orchestrator
+# ----------------------
+
 async def orchestrate(query: str):
-    execution_plan = plan_execution(query)
 
-    current_text = query
+    with langfuse.trace(
+        name="orchestrator_execution",
+        input={"query": query}
+    ) as trace:
 
-    for agent_name in execution_plan:
+        # -------- Planning span --------
 
-        agent = next(
-            (a for a in AGENTS if a["name"] == agent_name), None
-        )
+        with trace.span(name="planning_step"):
 
-        if not agent:
-            continue
+            execution_plan = plan_execution(query)
 
-        current_text = await call_agent(
-            agent_name,
-            agent["url"],
-            current_text,
-        )
+        current_text = query
 
-    return current_text
+        # -------- Agent spans --------
+
+        for agent_name in execution_plan:
+
+            agent = next(
+                (a for a in AGENTS if a["name"] == agent_name),
+                None
+            )
+
+            if not agent:
+                continue
+
+            with trace.span(
+                name=f"agent_execution_{agent_name}",
+                input={"text": current_text}
+            ):
+
+                current_text = await call_agent(
+                    agent["url"],
+                    current_text,
+                    trace_id=trace.id
+)
+
+        trace.update(output={"final_output": current_text})
+
+        return execution_plan, current_text

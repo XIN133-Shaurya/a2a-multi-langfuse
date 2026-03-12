@@ -1,3 +1,5 @@
+from langfuse import get_client
+langfuse = get_client()
 from fastapi import FastAPI, BackgroundTasks
 from shared.schema import (
     TaskCreateRequest,
@@ -24,11 +26,20 @@ def agent_card():
     }
 
 
-def process_task(task_id):
+def process_task(task_id, trace_id=None):
+
     update_task(task_id, status="running")
     text = get_task(task_id)["input"]
 
-    result = run_translator(text)
+    trace = None
+    if trace_id:
+        trace = langfuse.trace(id=trace_id)
+
+    if trace:
+        with trace.span(name="TranslatorAgent"):
+            result = run_translator(text)
+    else:
+        result = run_translator(text)
 
     update_task(task_id, status="completed", result=result)
 

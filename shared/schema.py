@@ -2,9 +2,9 @@ from pydantic import BaseModel
 from typing import Optional
 from uuid import uuid4
 
-
 class TaskCreateRequest(BaseModel):
     input_text: str
+    trace_id: str | None = None
 
 
 class TaskCreateResponse(BaseModel):

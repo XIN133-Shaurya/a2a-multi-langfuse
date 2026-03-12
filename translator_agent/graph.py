@@ -36,8 +36,15 @@ class AgentState(TypedDict):
 
 @tool
 def translate_to_hindi(text: str):
-    """Translate the given text into Hindi."""
-    prompt = f"Translate the following text into Hindi:\n\n{text}"
+    """Translate the given text into Hindi ONLY if it is not already Hindi."""
+    prompt = f"""
+Translate the following text into Hindi.
+
+If the text is already in Hindi, return it unchanged.
+
+Text:
+{text}
+"""
     response = llm.invoke([HumanMessage(content=prompt)])
     return response.content
 
