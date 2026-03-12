@@ -10,6 +10,10 @@ import httpx
 
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage
+from langfuse import observe
+from langfuse.langchain import CallbackHandler
+
+langfuse_handler = CallbackHandler()
 
 api_key = os.getenv("OPENAI_API_KEY")
 
@@ -27,9 +31,9 @@ AGENTS = [
     {"name": "AnalyzerAgent", "url": ANALYZER_URL, "capabilities": ["analysis"]},
 ]
 
-llm = ChatOpenAI(model="gpt-4o-mini", temperature=0, api_key=api_key)
+llm = ChatOpenAI(model="gpt-4o-mini", temperature=0, api_key=api_key, callbacks=[langfuse_handler])
 
-
+@observe(name="Orchestrator_calling")
 def plan_execution(query: str):
     agent_descriptions = "\n".join(
         f"{agent['name']} → {agent['capabilities']}" for agent in AGENTS
@@ -59,7 +63,7 @@ User Query:
     except json.JSONDecodeError:
         return []
 
-
+@observe(name="agent_call")
 async def call_agent(base_url, text):
     async with httpx.AsyncClient() as client:
 
@@ -85,3 +89,26 @@ async def call_agent(base_url, text):
                 return str(status_data.get("result", ""))
 
             await asyncio.sleep(0.5)
+
+@observe(name="Orchestrator")
+async def orchestrate(query: str):
+    execution_plan = plan_execution(query)
+
+    current_text = query
+
+    for agent_name in execution_plan:
+
+        agent = next(
+            (a for a in AGENTS if a["name"] == agent_name), None
+        )
+
+        if not agent:
+            continue
+
+        current_text = await call_agent(
+            agent_name,
+            agent["url"],
+            current_text,
+        )
+
+    return current_text

@@ -25,7 +25,6 @@ def analyzer_tool(text: str) -> str:
     - Sentiment
     - Tone
     - Key Points
-    - Summary
 
     Text:
     {text}
@@ -53,7 +52,7 @@ If the user asks for text analysis, use the analyzer_tool.
 """,
 )
 
-@observe
+@observe(name="Analyzer_agent")
 async def run_agent(text: str):
     """Function that can be imported from other files"""
 

@@ -77,7 +77,7 @@ graph = builder.compile()
 # RUN FUNCTION
 # =========================
 
-@observe()
+# @observe()
 def run_translator(text: str):
     result = graph.invoke({
         "messages": [HumanMessage(content=text)]
